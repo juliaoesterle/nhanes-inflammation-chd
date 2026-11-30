@@ -13,7 +13,7 @@ Foundations of Data Science, group project (NHANES 2021-2023, dataset 5)
 The template for parts 2 and 3 is `newagy/scripts/` (explained in `newagy/docs/01_SCHRITT_FUER_SCHRITT_ANLEITUNG.md`).
 ## How to run
 
-Put the two course files in `data/raw/` (`nhanes_raw.csv`, `nhanes_metadata.csv`) and run part 1 from this folder. It takes about one minute and saves the analysis sample to `Final/data/analysis_sample.csv`, which the next parts can load. The `data/` folder is not pushed (course data).
+Put the two course files in `data/raw/` (`nhanes_raw.csv`, `nhanes_metadata.csv`) and run part 1 from this folder. It takes about one minute and saves the analysis sample to `Final/data/analysis_sample.csv`, which the next parts can load. The analysis sample is pushed, so the next parts can also load it without running part 1.
 
 ## Results of part 1
 

@@ -1,5 +1,6 @@
-# participant-level derived data (course data must not be redistributed)
-data/
+# derived data: only the analysis sample is pushed (for the team)
+data/*
+!data/analysis_sample.csv
 *.parquet
 __pycache__/
 *.pyc
