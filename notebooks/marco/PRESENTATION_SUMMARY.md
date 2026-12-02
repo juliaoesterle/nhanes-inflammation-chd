@@ -1,3 +1,5 @@
+> **Superseded (2 December 2026).** These results come from the earlier fixed 80/20 split pipeline. Their output files and figures were removed; the current results of all models (shared preprocessing, repeated nested CV) are in [`comparison/README.md`](../../comparison/README.md).
+
 # Midterm Presentation Visual Summary (Solo · 10 Min + 5 Min Q&A)
 **Course:** ETH Zürich *Foundations of Data Science* (`376-1983-00L`)  
 **Topic:** Incremental Predictive Value of Systemic Inflammatory Markers (NLR & hs-CRP) for CHD/MI in US Adults (NHANES 2021–2023)

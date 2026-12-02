@@ -44,8 +44,13 @@ requirements.txt
 data/raw/              course CSVs (git-ignored)
 data/processed/        parquet outputs of prepare_data.py (git-ignored)
 reports/               flowchart.csv, cleaning_log.csv, missingness.csv (generated)
-notebooks/<name>/      everyone's own experiments, e.g. notebooks/julia/01_eda.ipynb
-comparison/            all models side by side: python comparison/compare_models.py
+newagy/                shared analysis pipeline (cohort, E1-E4, nested CV of six algorithms,
+                       association, sensitivity): cd newagy && python run_all.py
+Final/                 our hand-in notebooks (part 1 done; template for the rest: newagy/scripts)
+NewMarco/              Marco's earlier version of newagy, incl. its figures and docs
+notebooks/<name>/      everyone's own experiments, e.g. notebooks/Peti/01_lasso_ridge.ipynb
+comparison/            current results of all models side by side (README.md = overview):
+                       python comparison/compare_models.py
 ```
 
 **Rule of thumb:** experiment freely in your own `notebooks/<name>/` folder, but never redefine

@@ -1,9 +1,9 @@
 {
   "rule": "median + indicator unless another option is more than 0.005 AUC better on the same test people",
   "mean_auc_common": {
-    "complete_case": 0.8657970656628464,
-    "drop_income": 0.8666378411090683,
-    "median": 0.867408004282872
+    "complete_case": 0.8657971908929344,
+    "drop_income": 0.8666174432480134,
+    "median": 0.8674280053254749
   },
   "decision": "median"
 }

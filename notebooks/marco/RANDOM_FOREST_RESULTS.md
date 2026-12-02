@@ -1,3 +1,5 @@
+> **Superseded (2 December 2026).** These results come from the earlier fixed 80/20 split pipeline. Their output files and figures were removed; the current results of all models (shared preprocessing, repeated nested CV) are in [`comparison/README.md`](../../comparison/README.md).
+
 # Random Forest Analysis Results (`notebooks/marco/random_forest_model.py`)
 
 **Author:** Marco  

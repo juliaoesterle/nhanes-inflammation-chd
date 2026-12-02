@@ -1,3 +1,5 @@
+> **Superseded (2 December 2026).** These results come from the earlier fixed 80/20 split pipeline. Their output files and figures were removed; the current results of all models (shared preprocessing, repeated nested CV) are in [`comparison/README.md`](../../comparison/README.md).
+
 # k-nearest neighbours (k-NN): model and findings (Julia)
 
 **Question (H1c):** do NLR and hs-CRP improve the discrimination of CHD/MI beyond established risk factors?

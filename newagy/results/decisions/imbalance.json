@@ -1,18 +1,18 @@
 {
   "rule": "correction only if AUC gain > 0.005 and Brier not worse",
   "mean_auc": {
-    "class_weight": 0.8626108587125847,
-    "none": 0.861668596522384,
-    "oversample": 0.8604780846741555,
-    "smote": 0.8586518468543177,
-    "undersample": 0.8570336388535379
+    "class_weight": 0.8625771349344975,
+    "none": 0.8616419098018717,
+    "oversample": 0.8604794327020555,
+    "smote": 0.8586759202081712,
+    "undersample": 0.857025914268273
   },
   "mean_brier": {
-    "class_weight": 0.1334717061063785,
-    "none": 0.057772219638525135,
-    "oversample": 0.1321404814044497,
-    "smote": 0.12246641195823701,
-    "undersample": 0.16588331344802132
+    "class_weight": 0.13347673504260946,
+    "none": 0.057775021555753245,
+    "oversample": 0.13213651894162032,
+    "smote": 0.12246586551874081,
+    "undersample": 0.16588405899120912
   },
   "decision": "none"
 }
