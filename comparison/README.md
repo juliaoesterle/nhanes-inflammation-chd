@@ -24,7 +24,13 @@ notebook output is missing, it stops with an error instead of plotting old numbe
 - **Evaluation:** repeated nested CV instead of a single split (E4), with Nadeau–Bengio corrected tests and Bonferroni correction across the six algorithms.
 
 Tables: [`performance_nested_cv.csv`](performance_nested_cv.csv), [`marker_gain.csv`](marker_gain.csv),
-[`odds_ratios.csv`](odds_ratios.csv). Figures: [`figures/`](figures/) as PNG, and as PDF for Overleaf.
+[`odds_ratios.csv`](odds_ratios.csv) (all six algorithms).
+
+Figures as PNG, and as PDF for Overleaf, in two versions with the same colours and file names:
+- [`figures/best_four_models/`](figures/best_four_models/): **the set we report** (shown below). It contains the four algorithms with the highest mean ROC-AUC on M3: SVM 0.867, elastic net 0.863, k-NN 0.863 and logistic regression 0.863. The random forest (0.859) and the decision tree (0.805) are left out. Bonferroni p-values are still corrected over all algorithms.
+- [`figures/all_six_models/`](figures/all_six_models/): the same figures with all six algorithms (appendix).
+
+Figures 1, 3b and 5 don't depend on the algorithm set, so they are the same in both folders.
 
 ## Main results
 
@@ -38,7 +44,7 @@ Tables: [`performance_nested_cv.csv`](performance_nested_cv.csv), [`marker_gain.
 
 ## 1. Association (H1a, H1b)
 
-![Odds ratios](figures/1_association_odds_ratios.png)
+![Odds ratios](figures/best_four_models/1_association_odds_ratios.png)
 
 NLR stays above 1 in every model and every sensitivity analysis: OR 1.14–1.21, all p < 0.025. hs-CRP
 is borderline after adjusting for age and sex only (OR 1.11, p = 0.066) and around 1 everywhere after
@@ -46,7 +52,7 @@ that.
 
 ## 2. Do the markers improve discrimination? (H1c)
 
-![Marker gain](figures/2_marker_gain_delta_auc.png)
+![Marker gain](figures/best_four_models/2_marker_gain_delta_auc.png)
 
 | Model | AUC M2 | AUC M3 | ΔAUC (95% CI) | Evaluation |
 |---|---:|---:|---|---|
@@ -65,9 +71,9 @@ that.
 
 ## 3. Performance by feature set
 
-![Performance by feature set](figures/3_performance_by_feature_set.png)
+![Performance by feature set](figures/best_four_models/3_performance_by_feature_set.png)
 
-![Logistic regression feature sets](figures/3b_logistic_regression_feature_sets.png)
+![Logistic regression feature sets](figures/best_four_models/3b_logistic_regression_feature_sets.png)
 
 | Model (M3) | ROC-AUC (95% CI) | PR-AUC | Brier | Calibration slope |
 |---|---|---:|---:|---:|
@@ -90,14 +96,14 @@ that.
 
 ## 4. Algorithms compared with logistic regression
 
-![Algorithms vs LR](figures/4_algorithms_vs_logistic_regression.png)
+![Algorithms vs LR](figures/best_four_models/4_algorithms_vs_logistic_regression.png)
 
 By the decision rule, logistic regression stays the final model: no algorithm is significantly better. The decision tree is significantly
 worse: −0.058, p_Bonf = 0.002.
 
 ## 5. Design experiments (E1–E4)
 
-![Design experiments](figures/5_design_experiments.png)
+![Design experiments](figures/best_four_models/5_design_experiments.png)
 
 - **E1, missing data:** all three options give the same AUC on the same test people (0.866–0.867), so median + indicator keeps 975 more people (70 cases).
 - **E2, feature selection:**
@@ -109,7 +115,7 @@ worse: −0.058, p_Bonf = 0.002.
 
 ## 6. Which variables matter?
 
-![Permutation importance](figures/6_permutation_importance_ranks.png)
+![Permutation importance](figures/best_four_models/6_permutation_importance_ranks.png)
 
 - **Top three:** age, total cholesterol and hypertension in every model. Cholesterol ranks high because of the treatment effect: cases take lipid-lowering medication and have lower cholesterol.
 - **NLR** ranks 6th to 9th of 13.
@@ -121,7 +127,7 @@ Petya's L1 selection, applied to every algorithm with the same 15 outer folds.
 - **Selection inside the pipeline:** `SelectFromModel` on an L1 logistic regression runs before each classifier on the 39-variable S3 pool. The selection strength (C = 0.01, 0.1, 1) is tuned in the inner CV together with the classifier's own grid, so the test folds never influence which variables are kept.
 - **Code and outputs:** `newagy/scripts/08_l1_selection.py`; tables `newagy/results/tables/l1sel_*.csv`.
 
-![L1 selection](figures/7_l1_selection_all_models.png)
+![L1 selection](figures/best_four_models/7_l1_selection_all_models.png)
 
 | Model | AUC M3 (literature) | AUC L1-selected pool | Δ vs M3 (95% CI) | Marker gain within the pool | Variables kept (of 39) |
 |---|---:|---:|---|---|---:|
@@ -137,7 +143,7 @@ Petya's L1 selection, applied to every algorithm with the same 15 outer folds.
 - **The selection is weak.** The tuning mostly picks C = 0.1 or 1, which keeps 32–37 of 39 variables. Only k-NN and the tree, which suffer from many weak features, choose strong selection (C = 0.01).
 - **Why NLR and hs-CRP are kept:** they're kept in every fold for the four strong models, but that follows from the weak selection, not from importance. Their contribution to the AUC is about 0.001 (right panel). Don't present "the markers survived selection" as evidence for H1c.
 
-![Selection frequency](figures/8_l1_selection_frequency.png)
+![Selection frequency](figures/best_four_models/8_l1_selection_frequency.png)
 
 ## Read with care
 
