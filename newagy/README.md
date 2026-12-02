@@ -28,6 +28,7 @@ by hand. The methods are the same as in `NewMarco/`, and the results agree with 
 | `scripts/05_model_evaluations.py` | performance, marker gain M3 - M2, algorithms vs LR, Youden threshold, final model | < 1 min |
 | `scripts/06_association_analysis.py` | logistic regression Models 1-3, LR test, VIF, squared term, interactions, decomposition, five sensitivity analyses | < 1 min |
 | `scripts/07_interpretability.py` | permutation importance ranks, partial dependence, depth-3 tree, learning curves | ~ 2 min |
+| `scripts/08_l1_selection.py` | Petya's L1 feature selection on the S3 pool for all six algorithms (selection tuned in the inner CV, same outer folds): vs M3, marker gain within the pool, selection frequency | 30-60 min |
 
 `modules/` holds the shared code (cleaning, preprocessing pipeline, models, metrics, logistic
 regression). All settings and the decision rules are in `config.py`. The output is written to

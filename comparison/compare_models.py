@@ -2,7 +2,7 @@
 Collect the results of the team analysis and plot them side by side.
 
 Sources (read only, nothing is re-fitted here):
-  newagy/results/tables/*.csv, newagy/results/cv/*.csv
+  newagy/results/tables/*.csv, newagy/results/cv/*.csv  (incl. step 08: L1 selection, l1sel_*.csv)
       the shared pipeline (Marco): cohort, preprocessing (median + missing indicator inside the
       folds), repeated nested CV (5 x 3 outer folds, 5 inner) for six algorithms, association
       analysis, design experiments E1-E4, sensitivity analyses
@@ -75,6 +75,9 @@ e2 = read(TAB / "e2_feature_selection_summary.csv")
 e3 = read(TAB / "e3_imbalance_summary.csv")
 e4 = read(TAB / "e4_split_variability.csv")
 ranks = read(TAB / "permutation_importance_ranks.csv").set_index("Unnamed: 0")
+l1perf = read(TAB / "l1sel_performance.csv")
+l1comp = read(TAB / "l1sel_comparisons.csv")
+l1freq = read(TAB / "l1sel_selection_frequency.csv").set_index("variable")
 
 # 95% interval of the fold AUCs (t, Nadeau-Bengio corrected, like the marker gain)
 from scipy import stats  # noqa: E402
@@ -385,4 +388,54 @@ for s in ax.spines.values():
     s.set_visible(False)
 ax.set_title("Permutation importance rank, M3 (1 = most important)", loc="left")
 save(fig, "6_permutation_importance_ranks")
+
+# --- Figure 7: L1 feature selection for all six algorithms ---------------
+fig, axes = plt.subplots(1, 2, figsize=(13, 3.3), sharey=True)
+panels = [("S3sel vs M3", "L1-selected pool minus literature set M3",
+           "Does a data-driven selection beat the literature set?"),
+          ("marker gain within S3sel", "Pool with markers minus pool without markers",
+           "Do the markers add anything beyond the selected variables?")]
+for ax, (comp_name, xlabel, title) in zip(axes, panels):
+    c = l1comp[l1comp.comparison == comp_name].set_index("algo").loc[list(ALGOS)].reset_index()
+    ax.axvline(0, color=MUTED, lw=1, ls="--")
+    for i, r in c.iterrows():
+        m = ALGOS[r.algo]
+        ax.errorbar(r.delta_auc, i, xerr=[[r.delta_auc - r.lo], [r.hi - r.delta_auc]], fmt=m["marker"],
+                    color=m["color"], ecolor=m["color"], **DOT)
+        ax.text(1.02, i, f"{fmt_ci(r.delta_auc, r.lo, r.hi, 4)}  p_Bonf = {r.p_bonferroni:.2f}",
+                transform=ax.get_yaxis_transform(), va="center", fontsize=8.5, color=INK2)
+    lim = max(0.02, c[["lo", "hi"]].abs().max().max() * 1.1)
+    ax.set_xlim(-lim, lim)
+    ax.xaxis.set_major_locator(matplotlib.ticker.MaxNLocator(5, symmetric=True))
+    ax.grid(axis="y", visible=False)
+    ax.set_xlabel(f"ΔROC-AUC: {xlabel} (95% CI)")
+    ax.set_title(title, loc="left")
+axes[0].set_yticks(range(len(ALGOS)), [m["name"] for m in ALGOS.values()])
+axes[0].invert_yaxis()
+fig.text(0.01, -0.1, "Repeated nested CV, the same 15 outer folds as Figures 2-4. The L1 selection (SelectFromModel on an "
+         "L1 logistic regression, C tuned in the inner CV) runs before each classifier on the 39-variable S3 pool.",
+         fontsize=8, color=INK2)
+fig.subplots_adjust(wspace=1.0)
+save(fig, "7_l1_selection_all_models")
+
+# --- Figure 8: how often does each variable survive the L1 selection? ----
+f = l1freq[list(ALGOS)]
+fig, ax = plt.subplots(figsize=(6.4, 8.6))
+cmap = matplotlib.colors.LinearSegmentedColormap.from_list("blue", ["#f4f8fd", "#86b6ef", "#104281"])
+ax.imshow(f.to_numpy(), cmap=cmap, vmin=0, vmax=1, aspect="auto")
+for (i, j), val in np.ndenumerate(f.to_numpy()):
+    ax.text(j, i, f"{val:.0%}" if val < 1 else "all", ha="center", va="center", fontsize=7.5,
+            color=SURFACE if val > 0.6 else INK)
+ax.set_xticks(range(len(ALGOS)), [m["name"].replace(" ", "\n", 1) for m in ALGOS.values()], fontsize=8)
+ax.set_yticks(range(len(f)), f.index, fontsize=8)
+for lbl in ax.get_yticklabels():
+    if lbl.get_text() in ("log_nlr", "log_crp"):
+        lbl.set_fontweight("bold")
+        lbl.set_color(INK)
+ax.grid(False)
+ax.tick_params(length=0)
+for sp in ax.spines.values():
+    sp.set_visible(False)
+ax.set_title("Share of the 15 outer folds in which the\nL1 selection kept the variable", loc="left")
+save(fig, "8_l1_selection_frequency")
 print("\nFigures written to", FIG.relative_to(ROOT))

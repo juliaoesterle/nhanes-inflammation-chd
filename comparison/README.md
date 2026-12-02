@@ -4,7 +4,7 @@ State: rerun of the whole analysis on 2 December 2026 with the agreed setup (Mar
 pipeline and Petya's notebook of 1 December). Re-create everything with:
 
 ```bash
-cd newagy && python run_all.py && cd ..         # ~20 min (nested CV is step 04)
+cd newagy && python run_all.py && cd ..         # ~50 min (nested CV: steps 04 and 08)
 python comparison/compare_models.py             # tables + figures in comparison/
 ```
 
@@ -13,7 +13,7 @@ notebook output is missing, it stops with an error instead of plotting old numbe
 
 | Source | What | Evaluation |
 |---|---|---|
-| `newagy/results/` (shared pipeline) | association analysis, design experiments E1–E4, six algorithms: logistic regression, elastic net, decision tree, k-NN, SVM (RBF), random forest | repeated nested CV, 5 × 3 outer folds, 5 inner folds |
+| `newagy/results/` (shared pipeline) | association analysis, design experiments E1–E4, six algorithms: logistic regression, elastic net, decision tree, k-NN, SVM (RBF), random forest; step 08: Petya's L1 feature selection for all six | repeated nested CV, 5 × 3 outer folds, 5 inner folds |
 | `notebooks/Peti/` (Petya) | Lasso and Ridge on M0–M3, L1 feature selection on the S3 pool | fixed 80/20 split of `prepare_data.py`, bootstrap CI |
 
 **The agreed setup:**
@@ -34,6 +34,7 @@ Tables: [`performance_nested_cv.csv`](performance_nested_cv.csv), [`marker_gain.
 | H1b: is hs-CRP associated with CHD/MI beyond the risk factors? | **No.** OR 0.96 (0.84–1.08), p = 0.48. The crude association disappears after adjusting for BMI |
 | H1c: do the markers improve discrimination? | **No.** Logistic regression ΔAUC +0.0013 (−0.0009 to +0.0035). All 8 models include 0 |
 | Does any algorithm beat logistic regression? | **No.** SVM +0.004 (p_Bonf = 0.74). The decision tree is significantly worse (−0.058) |
+| Does L1 selection from the 39-variable pool beat the literature set? | **No.** At most +0.007 (elastic net), no difference significant, and the markers add nothing within the pool either (≤ +0.003) |
 
 ## 1. Association (H1a, H1b)
 
@@ -113,6 +114,30 @@ worse: −0.058, p_Bonf = 0.002.
 - **Top three:** age, total cholesterol and hypertension in every model. Cholesterol ranks high because of the treatment effect: cases take lipid-lowering medication and have lower cholesterol.
 - **NLR** ranks 6th to 9th of 13.
 - **hs-CRP** ranks last in five of six models.
+
+## 7. L1 feature selection for all six algorithms
+
+Petya's L1 selection, applied to every algorithm with the same 15 outer folds.
+- **Selection inside the pipeline:** `SelectFromModel` on an L1 logistic regression runs before each classifier on the 39-variable S3 pool. The selection strength (C = 0.01, 0.1, 1) is tuned in the inner CV together with the classifier's own grid, so the test folds never influence which variables are kept.
+- **Code and outputs:** `newagy/scripts/08_l1_selection.py`; tables `newagy/results/tables/l1sel_*.csv`.
+
+![L1 selection](figures/7_l1_selection_all_models.png)
+
+| Model | AUC M3 (literature) | AUC L1-selected pool | Δ vs M3 (95% CI) | Marker gain within the pool | Variables kept (of 39) |
+|---|---:|---:|---|---|---:|
+| Logistic regression | 0.863 | 0.869 | +0.006 (−0.005 to +0.017) | +0.001 (−0.003 to +0.005) | 33 |
+| Elastic net | 0.863 | 0.870 | +0.007 (−0.003 to +0.016) | +0.001 (−0.002 to +0.004) | 37 |
+| Decision tree | 0.805 | 0.800 | −0.005 (−0.029 to +0.018) | −0.000 (−0.002 to +0.002) | 17 |
+| k-NN | 0.863 | 0.859 | −0.004 (−0.016 to +0.007) | +0.003 (−0.012 to +0.018) | 23 |
+| SVM (RBF) | 0.867 | 0.869 | +0.002 (−0.009 to +0.013) | +0.001 (−0.005 to +0.007) | 32 |
+| Random forest | 0.859 | 0.865 | +0.006 (−0.004 to +0.016) | −0.001 (−0.008 to +0.006) | 32 |
+
+- **No significant gain over the literature set.** The extended pool gives at most +0.007 for the linear models, the SVM and the random forest, and is slightly worse for k-NN and the tree. All Bonferroni p ≥ 0.93. This is the same answer as E2.
+- **The markers add nothing within the pool either.** The marker gain is ≤ +0.003, and every interval includes 0. So H1c doesn't depend on whether the baseline is the literature set or a data-driven one.
+- **The selection is weak.** The tuning mostly picks C = 0.1 or 1, which keeps 32–37 of 39 variables. Only k-NN and the tree, which suffer from many weak features, choose strong selection (C = 0.01).
+- **Why NLR and hs-CRP are kept:** they're kept in every fold for the four strong models, but that follows from the weak selection, not from importance. Their contribution to the AUC is about 0.001 (right panel). Don't present "the markers survived selection" as evidence for H1c.
+
+![Selection frequency](figures/8_l1_selection_frequency.png)
 
 ## Read with care
 

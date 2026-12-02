@@ -28,6 +28,7 @@ PIPELINE_STEPS = [
     ("05", SCRIPTS_DIR / "05_model_evaluations.py", "Model Discrimination & Statistical Tests"),
     ("06", SCRIPTS_DIR / "06_association_analysis.py", "Epidemiological Association & Odds Ratios"),
     ("07", SCRIPTS_DIR / "07_interpretability.py", "Model Interpretability & Feature Importance"),
+    ("08", SCRIPTS_DIR / "08_l1_selection.py", "L1 Feature Selection for All Six Algorithms"),
 ]
 
 
@@ -41,7 +42,7 @@ def main():
 
     if not steps_to_run:
         print(f"Error: No matching steps found for arguments {target_steps}")
-        print("Available step numbers: 01, 02, 03, 04, 05, 06, 07")
+        print("Available step numbers: 01, 02, 03, 04, 05, 06, 07, 08")
         sys.exit(1)
 
     print("\n" + "=" * 75)
