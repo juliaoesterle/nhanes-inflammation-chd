@@ -1,16 +1,23 @@
 """
-Clean figures for the presentation: one message per figure, large text, no subtitles or footnotes.
-Models: the best four by mean ROC-AUC on M3 (logistic regression, elastic net, k-NN, SVM).
+Presentation / report figures for the best four models (logistic regression, elastic net, k-NN, SVM).
 
-Reads the shared pipeline results (newagy/results, newagy/data); only the calibration curves and the
-k-NN map are computed here (out-of-fold, ~2 min).
+Style follows a classic ML report: correlation heatmap, grouped bar charts with error bars,
+ROC and precision-recall curves per outer fold, confusion matrices, calibration curves, SHAP
+beeswarm plots and a t-SNE map of the k-NN feature space. No titles or footnotes inside the
+figures (they go on the slide / in the caption); panels are labelled (a)-(d).
 
-    python comparison/presentation_figures.py
-Output: comparison/presentation_figures/*.png (and .pdf)
+Numbers come from the repeated nested CV of newagy/ (same 15 outer folds, same tuning). The
+test-fold predictions for the ROC/PR/calibration curves are recomputed here with the identical
+nested procedure and cached in newagy/data/ (participant-level, not pushed); their AUCs are
+checked against newagy/results/cv/fold_metrics.csv.
+
+    python comparison/presentation_figures.py          # ~5 min the first time, then ~2 min
+Output: comparison/presentation_figures/*.png and *.pdf
 """
 
 import json
 import sys
+import warnings
 from pathlib import Path
 
 import matplotlib
@@ -18,391 +25,478 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from joblib import Parallel, delayed
+from scipy import stats
 from sklearn.manifold import TSNE
-from sklearn.model_selection import StratifiedKFold, cross_val_predict
+from sklearn.metrics import precision_recall_curve, roc_auc_score, roc_curve
 from sklearn.pipeline import Pipeline
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "newagy"), str(ROOT / "newagy" / "modules")]
 import config as cfg  # noqa: E402
+from evaluation import outer_folds  # noqa: E402
+from models import fit_tuned  # noqa: E402
 from pipeline_factory import make_pipeline, make_preprocessor  # noqa: E402
 
-TAB = ROOT / "newagy" / "results" / "tables"
-CV = ROOT / "newagy" / "results" / "cv"
+TAB, CVDIR = ROOT / "newagy" / "results" / "tables", ROOT / "newagy" / "results" / "cv"
+CACHE = ROOT / "newagy" / "data" / "test_predictions_best_four.parquet"
 OUT = Path(__file__).resolve().parent / "presentation_figures"
 OUT.mkdir(parents=True, exist_ok=True)
 
-# ---- style: large text, recessive axes, fixed colour per model ------------------------
-INK, INK2, MUTED, GRID, AXIS, SURFACE = "#0b0b0b", "#52514e", "#898781", "#e1e0d9", "#c3c2b7", "#fcfcfb"
-CASE, CONTROL, NEUTRAL = "#eb6834", "#b9b8b0", "#2a78d6"
-MODELS = {  # best four, same colours as in comparison/figures
-    "LR": {"name": "Logistic regression", "color": "#2a78d6", "marker": "o"},
-    "EN": {"name": "Elastic net", "color": "#eb6834", "marker": "s"},
-    "kNN": {"name": "k-NN", "color": "#eda100", "marker": "D"},
-    "SVM": {"name": "SVM", "color": "#e87ba4", "marker": "v"},
+# ---- palette (validated: lightness, chroma, colour-blind separation; no orange) -------------
+MODELS = {
+    "LR": {"name": "Logistic regression", "color": "#2a78d6"},
+    "EN": {"name": "Elastic net", "color": "#1baf7a"},
+    "kNN": {"name": "k-NN", "color": "#6250d6"},
+    "SVM": {"name": "SVM", "color": "#e87ba4"},
 }
+CASE, CONTROL = "#d03b3b", "#86b6ef"            # CHD/MI vs. no CHD/MI (red / blue, as RdBu)
+INK, INK2, MUTED, GRID, SURFACE = "#1a1a1a", "#4a4a48", "#8a8984", "#e6e5e0", "#ffffff"
+BLUES = matplotlib.colors.LinearSegmentedColormap.from_list("b", ["#f4f8fd", "#9ec5f4", "#2a78d6", "#0d366b"])
 plt.rcParams.update({
     "figure.facecolor": SURFACE, "axes.facecolor": SURFACE, "savefig.facecolor": SURFACE,
-    "font.size": 15, "axes.titlesize": 18, "axes.titleweight": "bold", "axes.titlecolor": INK,
-    "axes.titlelocation": "left", "axes.titlepad": 14, "axes.labelsize": 15, "axes.labelcolor": INK2,
-    "xtick.labelsize": 14, "ytick.labelsize": 15, "xtick.color": INK2, "ytick.color": INK2,
-    "axes.edgecolor": AXIS, "axes.spines.top": False, "axes.spines.right": False,
-    "axes.grid": False, "grid.color": GRID, "grid.linewidth": 1, "legend.frameon": False,
-    "legend.fontsize": 14, "font.family": "DejaVu Sans",
+    "font.family": "DejaVu Sans", "font.size": 13, "axes.labelsize": 13, "axes.labelcolor": INK2,
+    "axes.titlesize": 14, "axes.titleweight": "bold", "axes.titlecolor": INK, "axes.titlelocation": "left",
+    "xtick.labelsize": 12, "ytick.labelsize": 12, "xtick.color": INK2, "ytick.color": INK2,
+    "axes.edgecolor": "#bdbcb5", "axes.spines.top": False, "axes.spines.right": False,
+    "axes.grid": True, "grid.color": GRID, "grid.linewidth": 0.8, "axes.axisbelow": True,
+    "legend.frameon": False, "legend.fontsize": 12,
 })
-W, H = 11, 6     # 16:9-ish
-DOT = dict(ms=11, capsize=0, elinewidth=3, markeredgecolor=SURFACE, markeredgewidth=1.8)
+NICE = {"age": "Age", "male": "Male sex", "race_eth": "Race/ethnicity", "income_pir": "Income",
+        "bmi": "BMI", "smoking": "Smoking", "diabetes": "Diabetes", "hypertension": "Hypertension",
+        "total_chol": "Total cholesterol", "hdl_chol": "HDL cholesterol", "egfr": "eGFR",
+        "log_nlr": "log NLR", "log_crp": "log hs-CRP", "chd_mi": "CHD/MI"}
 
 
 def save(fig, name):
     for ext in ("png", "pdf"):
-        fig.savefig(OUT / f"{name}.{ext}", dpi=200, bbox_inches="tight")
+        fig.savefig(OUT / f"{name}.{ext}", dpi=220, bbox_inches="tight")
     plt.close(fig)
     print("  ", name)
 
 
-def clean_y(ax):
-    ax.tick_params(axis="y", length=0)
-    ax.spines["left"].set_visible(False)
-
-
-def dot_rows(ax, labels, est, lo, hi, colors, markers, text, ref=None, text_x=1.02):
-    """Horizontal estimate + 95% CI per row, value written to the right of the plot."""
-    y = np.arange(len(labels))
-    if ref is not None:
-        ax.axvline(ref, color=MUTED, lw=1.5, ls="--", zorder=1)
-    for yi, e, l, h, c, m, t in zip(y, est, lo, hi, colors, markers, text):
-        ax.errorbar(e, yi, xerr=[[e - l], [h - e]], fmt=m, color=c, ecolor=c, zorder=3, **DOT)
-        ax.text(text_x, yi, t, transform=ax.get_yaxis_transform(), va="center", fontsize=15, color=INK)
-    ax.set_yticks(y, labels)
-    ax.set_ylim(len(labels) - 0.4, -0.6)
-    ax.grid(axis="x")
-    clean_y(ax)
-
-
-def ci(v, lo, hi, d=3, sign=False):
-    f = f"{{:{'+' if sign else ''}.{d}f}}"
-    return f"{f.format(v)}  ({f.format(lo)} to {f.format(hi)})".replace("-", "−")
+def panel(ax, letter, text):
+    ax.set_title(f"({letter})  {text}", loc="left")
 
 
 df = pd.read_parquet(cfg.ANALYSIS_SAMPLE_PARQUET)
-y_all = df[cfg.PRIMARY_OUTCOME].astype(int).to_numpy()
-perf = pd.read_csv(TAB / "main_performance.csv")
-folds = pd.read_csv(CV / "fold_metrics.csv")
-J = folds.groupby(["algo", "fs"]).size().iloc[0]
-from scipy import stats  # noqa: E402
-q = stats.t.ppf(0.975, J - 1) * np.sqrt(1 / J + 1 / 4)        # Nadeau-Bengio corrected interval
-perf = perf.assign(lo=perf.auc - q * perf.auc_sd, hi=perf.auc + q * perf.auc_sd)
+y = df[cfg.PRIMARY_OUTCOME].astype(int).to_numpy()
+feats = cfg.FEATURE_SETS["M3"]
+folds_tab = pd.read_csv(CVDIR / "fold_metrics.csv")
+fm = folds_tab[folds_tab.fs == "M3"]
 
 # =====================================================================
-# Part 1: the data and the preprocessing
+# Test-fold predictions of the nested CV (best four, M3)
 # =====================================================================
-print("Data and preprocessing")
 
-# 01 cohort ----------------------------------------------------------
+
+def nested_task(rep, fold, tr, te, algo, class_weight):
+    warnings.filterwarnings("ignore")
+    pipe, grid = make_pipeline(feats, algo, class_weight=class_weight)
+    est, _ = fit_tuned(pipe, grid, df[feats].iloc[tr], y[tr], seed=cfg.RANDOM_SEED + 100 * rep + fold)
+    return pd.DataFrame({"repeat": rep, "fold": fold, "algo": algo, "row": te,
+                         "p": est.predict_proba(df[feats].iloc[te])[:, 1]})
+
+
+if CACHE.exists():
+    pred = pd.read_parquet(CACHE)
+else:
+    print("Nested CV for the test-fold predictions (once) ...")
+    imbalance = json.load(open(cfg.DECISIONS_DIR / "imbalance.json"))["decision"]
+    cw = "balanced" if imbalance == "class_weight" else None
+    out = Parallel(n_jobs=cfg.N_JOBS)(delayed(nested_task)(r, f, tr, te, a, cw) for a in MODELS
+                                      for r, f, tr, te in outer_folds(pd.Series(y), cfg.N_OUTER_REPEATS))
+    pred = pd.concat(out, ignore_index=True)
+    pred.to_parquet(CACHE)
+pred["y"] = y[pred.row]
+check = (pred.groupby(["algo", "repeat", "fold"])[["y", "p"]].apply(lambda g: roc_auc_score(g.y, g.p))
+         .rename("auc_here").reset_index().merge(fm[["algo", "repeat", "fold", "auc"]]))
+print(f"Recomputed test-fold AUCs vs. pipeline: max |diff| = {(check.auc_here - check.auc).abs().max():.4f}")
+
+# =====================================================================
+# Data and preprocessing
+# =====================================================================
+print("Figures")
+
+# 01 cohort -------------------------------------------------------------
 flow = pd.read_csv(TAB / "flowchart.csv")
-names = ["All NHANES participants", "Adults (≥ 20 years)", "Answered CHD/MI questions",
-         "Examined in the mobile centre", "NLR and hs-CRP measured"]
-fig, ax = plt.subplots(figsize=(W, H))
-yy = np.arange(len(flow))
-ax.barh(yy, flow.n, color=CONTROL, height=0.62)
-ax.barh(yy, flow.cases, color=CASE, height=0.62)
-ax.barh(yy[-1], flow.n.iloc[-1], color=NEUTRAL, height=0.62)
-ax.barh(yy[-1], flow.cases.iloc[-1], color=CASE, height=0.62)
-for yi, (_, r) in zip(yy, flow.iterrows()):
-    ax.text(r.n + 150, yi, f"{r.n:,}", va="center", fontsize=16, color=INK, fontweight="bold")
-    ax.text(r.n + 2500, yi, f"{r.cases} with CHD/MI ({r.prevalence_pct:.1f}%)", va="center",
-            fontsize=14, color=INK2)
-ax.set_yticks(yy, names)
-ax.invert_yaxis()
-ax.set_xlim(0, 19500)
-ax.set_xticks([])
-ax.spines["bottom"].set_visible(False)
-clean_y(ax)
-ax.set_title("5,538 adults in the analysis, 412 (7.4%) with CHD/MI")
+steps = ["All\nparticipants", "Age ≥ 20", "CHD/MI\nanswered", "Examined\n(MEC)", "NLR + hs-CRP\nmeasured"]
+fig, ax = plt.subplots(figsize=(10, 5))
+x = np.arange(len(flow))
+ax.bar(x, flow.n - flow.cases, color=CONTROL, width=0.62, label="No CHD/MI")
+ax.bar(x, flow.cases, bottom=flow.n - flow.cases, color=CASE, width=0.62, label="CHD/MI")
+for xi, (_, r) in zip(x, flow.iterrows()):
+    ax.text(xi, r.n + 250, f"{r.n:,}", ha="center", fontsize=13, fontweight="bold", color=INK)
+    ax.text(xi, r.n / 2, f"{r.prevalence_pct:.1f}%\ncases", ha="center", va="center", fontsize=11, color=INK)
+ax.set_xticks(x, steps)
+ax.set_ylabel("Participants")
+ax.set_ylim(0, 13200)
+ax.grid(axis="x", visible=False)
+ax.legend(loc="upper right")
 save(fig, "01_cohort")
 
-# 02 data cleaning -----------------------------------------------------
-clean = pd.read_csv(TAB / "cleaning_summary.csv").set_index("reason").cells
-lab = {"non_numeric": "Text in numeric columns", "non_response": "“Refused” / “Don’t know” codes",
-       "out_of_range": "Values outside the codebook range"}
-fig, ax = plt.subplots(figsize=(W, 4.2))
-yy = np.arange(len(clean))
-ax.barh(yy, clean.to_numpy(), color=NEUTRAL, height=0.6)
-for yi, v in zip(yy, clean.to_numpy()):
-    ax.text(v * 1.15, yi, f"{v:,} cells", va="center", fontsize=16, color=INK)
-ax.set_xscale("log")
-ax.set_xlim(10, 3e6)
-ax.set_xticks([])
-ax.minorticks_off()
-ax.spines["bottom"].set_visible(False)
-ax.set_yticks(yy, [lab[r] for r in clean.index])
-ax.invert_yaxis()
-clean_y(ax)
-ax.set_title("Every invalid value was set to missing, checked against the codebook")
-save(fig, "02_data_cleaning")
-
-# 03 missing values in the model variables ----------------------------
-miss = pd.read_csv(TAB / "missingness.csv", index_col=0).pct_missing
-nice = {"income_pir": "Income", "egfr": "eGFR", "hypertension": "Hypertension", "hdl_chol": "HDL cholesterol",
-        "total_chol": "Total cholesterol", "bmi": "BMI", "smoking": "Smoking", "diabetes": "Diabetes",
-        "race_eth": "Race/ethnicity", "age": "Age", "male": "Sex", "log_nlr": "NLR", "log_crp": "hs-CRP"}
-m = miss.reindex(list(nice)).fillna(0).sort_values(ascending=False)
-fig, ax = plt.subplots(figsize=(W, H))
-yy = np.arange(len(m))
-ax.barh(yy, m.to_numpy(), color=[CASE if v > 10 else NEUTRAL for v in m], height=0.65)
-for yi, v in zip(yy, m.to_numpy()):
-    ax.text(v + 0.2, yi, f"{v:.1f}%", va="center", fontsize=14, color=INK)
-ax.set_yticks(yy, [nice[v] for v in m.index])
-ax.invert_yaxis()
-ax.set_xlim(0, 15)
-ax.set_xticks([])
-ax.spines["bottom"].set_visible(False)
-clean_y(ax)
-ax.set_title("Only income has many missing values → median + missing indicator")
-save(fig, "03_missing_values")
-
-# 04 log transformation of the markers ---------------------------------
-fig, axes = plt.subplots(2, 2, figsize=(W, H))
-for row, (raw, log, name, unit) in enumerate([("nlr", "log_nlr", "NLR", ""), ("crp", "log_crp", "hs-CRP", " (mg/L)")]):
-    for col, (var, xl) in enumerate([(raw, f"{name}{unit}"), (log, f"log {name}")]):
-        ax = axes[row, col]
-        v = df[var].dropna()
-        if col == 0:
-            v = v[v <= v.quantile(0.995)]
-        ax.hist(v, bins=45, color=NEUTRAL if col else CONTROL, edgecolor=SURFACE, linewidth=0.6)
-        sk = stats.skew(df[var].dropna())
-        ax.text(0.97, 0.88, f"skewness {sk:.1f}", transform=ax.transAxes, ha="right", fontsize=15,
-                color=INK, fontweight="bold" if col else "normal")
-        ax.set_xlabel(xl, fontsize=15)
-        ax.set_yticks([])
-        ax.spines["left"].set_visible(False)
-axes[0, 0].set_title("Raw", fontsize=17)
-axes[0, 1].set_title("Log-transformed", fontsize=17)
-fig.subplots_adjust(hspace=0.55, wspace=0.12)
-save(fig, "04_log_transformation")
-
-# 05 markers by outcome --------------------------------------------------
-fig, axes = plt.subplots(1, 2, figsize=(W, H * 0.8))
-for ax, (var, name, ticks) in zip(axes, [("nlr", "NLR", [0.5, 1, 2, 4, 8]), ("crp", "hs-CRP (mg/L)", [0.1, 0.3, 1, 3, 10])]):
-    data = [df.loc[y_all == 0, var].dropna(), df.loc[y_all == 1, var].dropna()]
-    bp = ax.boxplot(data, orientation="horizontal", widths=0.55, patch_artist=True, showfliers=False,
-                    medianprops=dict(color=INK, lw=2.5), whiskerprops=dict(color=MUTED, lw=1.5),
-                    capprops=dict(color=MUTED, lw=1.5))
-    for patch, c in zip(bp["boxes"], [CONTROL, CASE]):
-        patch.set(facecolor=c, edgecolor=c)
-    for i, d in enumerate(data, start=1):
-        ax.text(d.median(), i + 0.42, f"median {d.median():.2f}", ha="center", fontsize=14, color=INK)
-    ax.set_xscale("log")
-    ax.set_xticks(ticks, [f"{t:g}" for t in ticks])
-    ax.xaxis.set_minor_locator(matplotlib.ticker.NullLocator())
-    ax.set_xlabel(f"{name}, log scale")
-    ax.set_yticks([1, 2], ["No CHD/MI", "CHD/MI"])
-    ax.set_ylim(0.4, 2.75)
-    clean_y(ax)
-axes[1].set_yticks([1, 2], ["", ""])
-axes[0].set_title("NLR is higher in people with CHD/MI, hs-CRP barely differs")
-fig.subplots_adjust(wspace=0.08)
-save(fig, "05_markers_by_outcome")
-
-# 06 imbalance: weighting/resampling ------------------------------------
-e3 = pd.read_csv(TAB / "e3_imbalance_summary.csv")
-e3 = e3[e3.learner == "LR"].set_index("option").loc[["none", "class_weight", "oversample", "undersample", "smote"]]
-lab = ["None (chosen)", "Class weights", "Oversampling", "Undersampling", "SMOTE"]
-fig, axes = plt.subplots(1, 2, figsize=(W, H * 0.85), sharey=True)
-yy = np.arange(len(e3))
-cols = [NEUTRAL] + [CONTROL] * 4
-for ax, (col, xl, fmt) in zip(axes, [("auc", "ROC-AUC (higher = better)", "{:.3f}"),
-                                     ("brier", "Brier score (lower = better)", "{:.3f}")]):
-    ax.barh(yy, e3[col], color=cols, height=0.62)
-    for yi, v in zip(yy, e3[col]):
-        ax.text(v * 1.02, yi, fmt.format(v), va="center", fontsize=14, color=INK)
-    ax.set_xlabel(xl)
-    ax.set_xticks([])
-    ax.spines["bottom"].set_visible(False)
-    clean_y(ax)
-axes[0].set_xlim(0, 1.1)
-axes[1].set_xlim(0, 0.2)
-axes[0].set_yticks(yy, lab)
-axes[0].invert_yaxis()
-axes[0].set_title("Rebalancing the classes doesn’t help discrimination but triples the error")
-fig.subplots_adjust(wspace=0.25)
-save(fig, "06_class_imbalance")
-
-# 07 one split vs. repeated nested CV -------------------------------------
-e4 = pd.read_csv(TAB / "e4_split_variability.csv")
-nested = perf.set_index(["algo", "fs"]).loc[("LR", "M3"), "auc"]
-fig, ax = plt.subplots(figsize=(W, H * 0.85))
-ax.hist(e4.auc_M3, bins=24, color=CONTROL, edgecolor=SURFACE, linewidth=1)
-ax.axvline(nested, color=NEUTRAL, lw=3.5)
-top = ax.get_ylim()[1]
-ax.text(nested + 0.002, top * 0.93, f"repeated nested CV\n{nested:.3f}", color=NEUTRAL, fontsize=15,
-        fontweight="bold", va="top")
-ax.text(e4.auc_M3.min(), top * 0.93, f"200 random 80/20 splits:\n{e4.auc_M3.min():.2f} to {e4.auc_M3.max():.2f}",
-        fontsize=15, color=INK2, va="top")
-ax.set_xlabel("Test ROC-AUC of the same model (logistic regression, M3)")
-ax.set_yticks([])
-ax.spines["left"].set_visible(False)
-ax.set_title("One test split is luck, so we used repeated nested cross-validation")
-save(fig, "07_single_split_vs_nested_cv")
-
-# =====================================================================
-# Part 2: results
-# =====================================================================
-print("Results")
-
-# 08 odds ratios -----------------------------------------------------------
-odds = pd.read_csv(TAB / "assoc_odds_ratios.csv")
-odds = odds[~odds.adjusted_for_other_marker & (odds.analysis == "Median + indicator (primary)")]
-rows = []
-for mk in ("NLR", "hs-CRP"):
-    for model, lab in (("Model 1", "age, sex"), ("Model 2", "all risk factors")):
-        r = odds[(odds.marker == mk) & (odds.model == model)].iloc[0]
-        rows.append({"label": f"{mk}: {lab}", **r[["or", "lo", "hi", "p"]].to_dict(), "mk": mk})
-o = pd.DataFrame(rows)
-fig, ax = plt.subplots(figsize=(W, H * 0.8))
-dot_rows(ax, o.label, o["or"], o.lo, o.hi, [CASE if mk == "NLR" else NEUTRAL for mk in o.mk],
-         ["o"] * 4, [f"OR {r['or']:.2f}  ({r.lo:.2f}–{r.hi:.2f})" for _, r in o.iterrows()], ref=1)
-ax.set_xscale("log")
-ax.set_xticks([0.8, 1, 1.2, 1.4], ["0.8", "1", "1.2", "1.4"])
-ax.minorticks_off()
-ax.set_xlim(0.78, 1.45)
-ax.set_xlabel("Odds ratio for CHD/MI per SD (95% CI)")
-ax.axhline(1.5, color=GRID, lw=1)
-ax.set_title("NLR stays associated after adjustment, hs-CRP does not")
-save(fig, "08_odds_ratios")
-
-# 09 what drives discrimination (logistic regression) ------------------------
-ladder = [("M4-CRP", "hs-CRP alone"), ("M4-NLR", "NLR alone"), ("M0", "Age + sex"),
-          ("M2", "All risk factors"), ("M3", "Risk factors + NLR + hs-CRP")]
-lad = perf[perf.algo == "LR"].set_index("fs").loc[[k for k, _ in ladder]]
-fig, ax = plt.subplots(figsize=(W, H * 0.85))
-cols = [CONTROL, CONTROL, NEUTRAL, NEUTRAL, CASE]
-dot_rows(ax, [l for _, l in ladder], lad.auc, lad.lo, lad.hi, cols, ["o"] * 5,
-         [f"{v:.2f}" for v in lad.auc], ref=0.5)
-ax.text(0.505, 4.45, "chance", color=MUTED, fontsize=13)
-ax.set_xlim(0.45, 0.92)
-ax.set_xlabel("ROC-AUC, logistic regression (95% CI)")
-ax.set_title("Discrimination comes from the risk factors, not the markers")
-save(fig, "09_discrimination_by_feature_set")
-
-# 10 model performance (best four, M3) -------------------------------------
-p4 = perf[perf.fs == "M3"].set_index("algo").loc[list(MODELS)]
-fig, ax = plt.subplots(figsize=(W, H * 0.75))
-dot_rows(ax, [m["name"] for m in MODELS.values()], p4.auc, p4.lo, p4.hi,
-         [m["color"] for m in MODELS.values()], [m["marker"] for m in MODELS.values()],
-         [f"{v:.3f}" for v in p4.auc])
-ax.set_xlim(0.83, 0.90)
-ax.set_xlabel("ROC-AUC, risk factors + markers (95% CI)")
-ax.set_title("All four models discriminate equally well")
-save(fig, "10_model_performance")
-
-# 11 marker gain (H1c) --------------------------------------------------------
-gain = pd.read_csv(TAB / "main_marker_gain.csv").set_index("algo").loc[list(MODELS)]
-fig, ax = plt.subplots(figsize=(W, H * 0.75))
-ax.axvspan(0.01, 0.02, color=GRID, alpha=0.6, lw=0, zorder=0)
-ax.text(0.0103, 3.35, "relevant gain", color=INK2, fontsize=13)
-dot_rows(ax, [m["name"] for m in MODELS.values()], gain.delta_auc, gain.lo, gain.hi,
-         [m["color"] for m in MODELS.values()], [m["marker"] for m in MODELS.values()],
-         [f"{v:+.3f}".replace("-", "−") for v in gain.delta_auc], ref=0)
-ax.set_xlim(-0.01, 0.02)
-ax.set_xlabel("Change in ROC-AUC when adding NLR + hs-CRP (95% CI)")
-ax.set_title("Adding the markers doesn’t improve discrimination")
-save(fig, "11_marker_gain")
-
-# 12 calibration (out of fold, most frequently tuned setting) --------------------
-print("   computing out-of-fold predictions for the calibration curves ...")
-feats = cfg.FEATURE_SETS["M3"]
-X = df[feats]
-cvk = StratifiedKFold(5, shuffle=True, random_state=cfg.RANDOM_SEED)
-imbalance = json.load(open(cfg.DECISIONS_DIR / "imbalance.json"))["decision"]
-cw = "balanced" if imbalance == "class_weight" else None
-oof = {}
-for a in MODELS:
-    pipe, _ = make_pipeline(feats, a, class_weight=cw)
-    best = folds[(folds.algo == a) & (folds.fs == "M3")].best_params.mode().iloc[0]
-    pipe.set_params(**{"clf__" + k: v for k, v in json.loads(best).items()})
-    oof[a] = cross_val_predict(pipe, X, y_all, cv=cvk, method="predict_proba")[:, 1]
-fig, ax = plt.subplots(figsize=(W * 0.75, H))
-ax.plot([0, 0.4], [0, 0.4], color=MUTED, lw=1.5, ls="--")
-ax.text(0.3, 0.27, "perfect", color=MUTED, fontsize=14, rotation=0)
-for a, mm in MODELS.items():
-    d = pd.DataFrame({"p": oof[a], "y": y_all})
-    d["bin"] = pd.qcut(d.p.rank(method="first"), 10, labels=False)
-    c = d.groupby("bin").agg(p=("p", "mean"), y=("y", "mean"))
-    ax.plot(c.p, c.y, marker=mm["marker"], color=mm["color"], lw=2.5, ms=9, markeredgecolor=SURFACE,
-            label=mm["name"])
-ax.set_xlim(0, 0.4)
-ax.set_ylim(0, 0.4)
-ax.set_xlabel("Predicted risk (mean per decile)")
-ax.set_ylabel("Observed share with CHD/MI")
-ax.grid(True)
-ax.legend(loc="upper left")
-ax.set_title("k-NN underestimates the highest risks")
-save(fig, "12_calibration")
-
-# 13 permutation importance ranks ----------------------------------------------------
-ranks = pd.read_csv(TAB / "permutation_importance_ranks.csv", index_col=0)[list(MODELS)]
-ranks = ranks.loc[ranks.mean(axis=1).sort_values().index]
-nice_imp = {**nice, "log_nlr": "NLR", "log_crp": "hs-CRP"}
-fig, ax = plt.subplots(figsize=(W * 0.8, H * 1.15))
-cmap = matplotlib.colors.LinearSegmentedColormap.from_list("b", ["#104281", "#3987e5", "#e3eefc"])
-ax.imshow(ranks.to_numpy(), cmap=cmap, vmin=1, vmax=len(ranks), aspect="auto")
-for (i, j), v in np.ndenumerate(ranks.to_numpy()):
-    ax.text(j, i, int(v), ha="center", va="center", fontsize=14, color=SURFACE if v <= 6 else INK)
-ax.set_xticks(range(len(MODELS)), [m["name"].replace(" ", "\n") for m in MODELS.values()], fontsize=14)
-ax.xaxis.tick_top()
-ax.set_yticks(range(len(ranks)), [nice_imp.get(v, v) for v in ranks.index])
-for lbl in ax.get_yticklabels():
-    if lbl.get_text() in ("NLR", "hs-CRP"):
-        lbl.set_fontweight("bold"); lbl.set_color(CASE)
-ax.tick_params(length=0)
+# 02 correlation heatmap -------------------------------------------------
+num = df.assign(smoking=df.smoking.map({"never": 0, "former": 1, "current": 2}))
+cols = ["age", "male", "income_pir", "bmi", "smoking", "diabetes", "hypertension", "total_chol",
+        "hdl_chol", "egfr", "log_nlr", "log_crp", "chd_mi"]
+corr = num[cols].astype(float).corr(method="spearman")
+fig, ax = plt.subplots(figsize=(10, 8.6))
+mask = np.triu(np.ones_like(corr, bool), k=1)
+im = ax.imshow(np.ma.array(corr.to_numpy(), mask=mask), cmap="RdBu_r", vmin=-1, vmax=1)
+for (i, j), v in np.ndenumerate(corr.to_numpy()):
+    if j <= i:
+        ax.text(j, i, f"{v:.2f}", ha="center", va="center", fontsize=9.5, color="white" if abs(v) > 0.55 else INK)
+lab = [NICE[c] for c in cols]
+ax.set_xticks(range(len(cols)), lab, rotation=45, ha="right")
+ax.set_yticks(range(len(cols)), lab)
+for t in ax.get_xticklabels() + ax.get_yticklabels():
+    if t.get_text() in ("log NLR", "log hs-CRP", "CHD/MI"):
+        t.set_fontweight("bold"); t.set_color(INK)
+ax.grid(False)
 for s in ax.spines.values():
     s.set_visible(False)
-ax.set_title("Variable importance rank (1 = most important)", pad=55)
-save(fig, "13_variable_importance")
-
-# 14 L1 feature selection ----------------------------------------------------------
-l1 = pd.read_csv(TAB / "l1sel_comparisons.csv")
-l1 = l1[l1.comparison == "S3sel vs M3"].set_index("algo").loc[list(MODELS)]
-fig, ax = plt.subplots(figsize=(W, H * 0.75))
-dot_rows(ax, [m["name"] for m in MODELS.values()], l1.delta_auc, l1.lo, l1.hi,
-         [m["color"] for m in MODELS.values()], [m["marker"] for m in MODELS.values()],
-         [f"{v:+.3f}".replace("-", "−") for v in l1.delta_auc], ref=0)
-ax.set_xlim(-0.02, 0.02)
-ax.set_xlabel("ROC-AUC: L1-selected 39-variable pool minus our 13 variables (95% CI)")
-ax.set_title("A data-driven variable selection doesn’t beat the literature set")
-save(fig, "14_l1_feature_selection")
-
-# 15 k-NN map ------------------------------------------------------------------
-print("   computing the k-NN map ...")
-Z = Pipeline(make_preprocessor(feats, drop_first=False)).fit_transform(X, y_all).to_numpy(float)
-emb = TSNE(2, metric="manhattan", perplexity=50, init="pca", random_state=cfg.RANDOM_SEED).fit_transform(Z)
-smoke = np.array([str(v) for v in df["smoking"].tolist()])
-fig, axes = plt.subplots(1, 2, figsize=(W * 1.25, H))
-risk = oof["kNN"]
-o_ = np.argsort(risk)
-seq = matplotlib.colors.LinearSegmentedColormap.from_list("s", ["#e3eefc", "#86b6ef", "#2a78d6", "#104281"])
-sc = axes[0].scatter(emb[o_, 0], emb[o_, 1], c=risk[o_], cmap=seq, vmin=0, vmax=np.quantile(risk, 0.99),
-                     s=7, linewidths=0)
-cb = fig.colorbar(sc, ax=axes[0], fraction=0.045, pad=0.02, location="left")
-cb.set_label("Predicted risk", fontsize=15)
+cb = fig.colorbar(im, ax=ax, fraction=0.04, pad=0.02)
+cb.set_label("Spearman correlation")
 cb.outline.set_visible(False)
-axes[0].set_title("Risk predicted by k-NN")
-axes[1].scatter(emb[y_all == 0, 0], emb[y_all == 0, 1], s=6, color=CONTROL, linewidths=0, label="No CHD/MI")
-axes[1].scatter(emb[y_all == 1, 0], emb[y_all == 1, 1], s=22, color=CASE, marker="D", edgecolors=SURFACE,
-                linewidths=0.6, label="CHD/MI")
-for g in ("never", "former", "current"):
-    mk = smoke == g
-    cx, cy = np.median(emb[mk], axis=0)
-    axes[1].text(cx, cy, f"{g}\nsmokers", ha="center", va="center", fontsize=15, fontweight="bold", color=INK,
-                 bbox=dict(facecolor=SURFACE, edgecolor="none", alpha=0.85, pad=2))
-axes[1].legend(loc="lower left", markerscale=2, fontsize=14)
-axes[1].set_title("Observed CHD/MI")
-for ax in axes:
-    ax.set_xticks([]); ax.set_yticks([])
+save(fig, "02_correlation_heatmap")
+
+# 03 missing values -----------------------------------------------------
+miss = pd.read_csv(TAB / "missingness.csv", index_col=0).pct_missing.reindex(cols[:-1]).fillna(0).sort_values()
+fig, ax = plt.subplots(figsize=(9, 5.5))
+ax.barh([NICE[c] for c in miss.index], miss, color=["#0d366b" if v > 10 else "#86b6ef" for v in miss], height=0.7)
+for i, v in enumerate(miss):
+    ax.text(v + 0.2, i, f"{v:.1f}%", va="center", fontsize=11.5, color=INK)
+ax.set_xlabel("Missing values in the analysis sample (%)")
+ax.set_xlim(0, 15)
+ax.grid(axis="y", visible=False)
+save(fig, "03_missing_values")
+
+# 04 marker distributions: raw vs. log, by outcome ----------------------------
+fig, axes = plt.subplots(2, 2, figsize=(12, 7.5))
+for row, (raw, log, name) in enumerate([("nlr", "log_nlr", "NLR"), ("crp", "log_crp", "hs-CRP")]):
+    ax = axes[row, 0]
+    v = df[raw].dropna()
+    ax.hist(v[v <= v.quantile(0.99)], bins=50, color="#9a9a94", edgecolor="white", linewidth=0.5)
+    ax.text(0.97, 0.88, f"skewness {stats.skew(v):.1f}", transform=ax.transAxes, ha="right", fontsize=12)
+    ax.set_xlabel(name + (" (mg/L)" if raw == "crp" else ""))
+    ax.set_ylabel("Participants")
+    panel(ax, "ac"[row], f"{name}, raw")
+    ax = axes[row, 1]
+    bins = np.linspace(df[log].quantile(0.002), df[log].quantile(0.998), 45)
+    xs = np.linspace(bins[0], bins[-1], 200)
+    for grp, c, lab in [(0, CONTROL, "No CHD/MI"), (1, CASE, "CHD/MI")]:
+        vals = df.loc[y == grp, log].dropna()
+        ax.hist(vals, bins=bins, density=True, color=c, alpha=0.45, label=lab)
+        ax.plot(xs, stats.gaussian_kde(vals)(xs), color=c, lw=2.5)
+    ax.text(0.97, 0.88, f"skewness {stats.skew(df[log].dropna()):.1f}", transform=ax.transAxes, ha="right", fontsize=12)
+    ax.set_xlabel(f"log {name}")
+    ax.set_ylabel("Density")
+    panel(ax, "bd"[row], f"log {name}, by outcome")
+    if row == 0:
+        ax.legend(loc="upper left")
+for ax in axes.flat:
+    ax.grid(axis="x", visible=False)
+fig.tight_layout(h_pad=2)
+save(fig, "04_marker_distributions")
+
+# 05 class imbalance (E3, logistic regression) ------------------------------------
+e3 = pd.read_csv(TAB / "e3_imbalance_folds.csv")
+e3 = e3[e3.learner == "LR"]
+opts = ["none", "class_weight", "oversample", "undersample", "smote"]
+olab = ["None", "Class\nweights", "Over-\nsampling", "Under-\nsampling", "SMOTE"]
+fig, axes = plt.subplots(1, 2, figsize=(12, 4.8))
+for ax, (col, yl, letter) in zip(axes, [("auc", "ROC-AUC", "a"), ("brier", "Brier score (lower is better)", "b")]):
+    g = e3.groupby("option")[col].agg(["mean", "std"]).loc[opts]
+    ax.bar(range(len(opts)), g["mean"], yerr=g["std"], capsize=5, width=0.65,
+           color=["#1c5cab"] + ["#b7d3f6"] * 4, error_kw=dict(ecolor=INK2, lw=1.3))
+    for i, v in enumerate(g["mean"]):
+        ax.text(i, v + g["std"].iloc[i] + (0.02 if col == "auc" else 0.005), f"{v:.3f}", ha="center", fontsize=11)
+    ax.set_xticks(range(len(opts)), olab)
+    ax.set_ylabel(yl)
+    ax.grid(axis="x", visible=False)
+    panel(ax, letter, yl.split(" (")[0])
+axes[0].set_ylim(0, 1.05)
+axes[1].set_ylim(0, 0.21)
+fig.tight_layout(w_pad=3)
+save(fig, "05_class_imbalance")
+
+# 06 single split vs. nested CV ------------------------------------------------------
+e4 = pd.read_csv(TAB / "e4_split_variability.csv")
+nested = fm[fm.algo == "LR"].auc.mean()
+fig, ax = plt.subplots(figsize=(9, 4.8))
+n, edges, _ = ax.hist(e4.auc_M3, bins=25, color="#b7d3f6", edgecolor="white")
+xs = np.linspace(0.79, 0.93, 200)
+ax.plot(xs, stats.gaussian_kde(e4.auc_M3)(xs) * len(e4) * (edges[1] - edges[0]), color="#1c5cab", lw=2.5)
+ax.axvline(nested, color="#0d366b", lw=2.5, ls="--")
+ax.text(nested + 0.002, ax.get_ylim()[1] * 0.93, f"repeated nested CV: {nested:.3f}", color="#0d366b",
+        fontsize=12, fontweight="bold")
+ax.set_xlabel("Test ROC-AUC of logistic regression in 200 random 80/20 splits")
+ax.set_ylabel("Splits")
+ax.grid(axis="x", visible=False)
+save(fig, "06_single_split_variability")
+
+# =====================================================================
+# Results
+# =====================================================================
+
+# 07 odds ratios (forest plot) ------------------------------------------------------
+odds = pd.read_csv(TAB / "assoc_odds_ratios.csv")
+odds = odds[~odds.adjusted_for_other_marker & (odds.analysis == "Median + indicator (primary)")]
+sens = pd.read_csv(TAB / "sensitivity_association.csv")
+rowlab = ["Age + sex", "All risk factors (primary)", "+ lipid-lowering drugs", "Survey-weighted",
+          "hs-CRP > 10 mg/L excluded"]
+sens_map = {"Survey-weighted": "Survey-weighted (US population)", "hs-CRP > 10 mg/L excluded": "Exclude hs-CRP > 10 mg/L"}
+fig, axes = plt.subplots(1, 2, figsize=(13, 4.6), sharey=True)
+for ax, mk, letter, c in zip(axes, ["NLR", "hs-CRP"], "ab", [CASE, "#2a78d6"]):
+    vals = []
+    for m in ("Model 1", "Model 2", "Model 3"):
+        r = odds[(odds.marker == mk) & (odds.model == m)].iloc[0]
+        vals.append((r["or"], r.lo, r.hi))
+    for lab in rowlab[3:]:
+        r = sens[sens.analysis == sens_map[lab]].iloc[0]
+        vals.append((r[f"{mk}_or"], r[f"{mk}_lo"], r[f"{mk}_hi"]))
+    ax.axvline(1, color=MUTED, lw=1.2, ls="--")
+    for yi, (o, lo, hi) in enumerate(vals):
+        ax.plot([lo, hi], [yi, yi], color=c, lw=2.5)
+        ax.plot(o, yi, "D" if yi == 1 else "o", color=c, ms=11 if yi == 1 else 8, markeredgecolor="white")
+        ax.text(1.03, yi, f"{o:.2f} ({lo:.2f}–{hi:.2f})", transform=ax.get_yaxis_transform(), va="center",
+                fontsize=11.5, fontweight="bold" if yi == 1 else "normal")
+    ax.set_xscale("log")
+    ax.set_xticks([0.8, 1, 1.25, 1.5], ["0.8", "1", "1.25", "1.5"])
+    ax.minorticks_off()
+    ax.set_xlim(0.75, 1.6)
+    ax.set_xlabel("Odds ratio per SD (95% CI)")
+    ax.grid(axis="y", visible=False)
+    panel(ax, letter, mk)
+axes[0].set_yticks(range(len(rowlab)), rowlab)
+axes[0].invert_yaxis()
+fig.tight_layout(w_pad=11)
+save(fig, "07_odds_ratios")
+
+# 08 discrimination by feature set (logistic regression) -----------------------------
+ladder = [("M4-CRP", "hs-CRP\nalone"), ("M4-NLR", "NLR\nalone"), ("M0", "Age +\nsex"),
+          ("M1", "+ demo-\ngraphics"), ("M2", "+ risk\nfactors"), ("M3", "+ NLR +\nhs-CRP")]
+lr = folds_tab[folds_tab.algo == "LR"].groupby("fs").auc.agg(["mean", "std"]).loc[[k for k, _ in ladder]]
+fig, ax = plt.subplots(figsize=(10, 5))
+ax.bar(range(len(lr)), lr["mean"], yerr=lr["std"], capsize=5, width=0.65,
+       color=["#cde2fb", "#9ec5f4", "#6da7ec", "#3987e5", "#1c5cab", "#0d366b"], error_kw=dict(ecolor=INK2, lw=1.3))
+for i, v in enumerate(lr["mean"]):
+    ax.text(i, v + lr["std"].iloc[i] + 0.015, f"{v:.3f}", ha="center", fontsize=12, fontweight="bold")
+ax.axhline(0.5, color=MUTED, lw=1.2, ls="--")
+ax.text(-0.45, 0.515, "chance", color=MUTED, fontsize=11)
+ax.set_xticks(range(len(lr)), [l for _, l in ladder])
+ax.set_ylabel("ROC-AUC, logistic regression")
+ax.set_ylim(0, 1)
+ax.grid(axis="x", visible=False)
+save(fig, "08_discrimination_by_feature_set")
+
+# 09 grouped bar chart of all metrics -----------------------------------------------
+metrics = [("auc", "ROC-AUC"), ("pr_auc", "PR-AUC"), ("thr_sensitivity", "Sensitivity"),
+           ("thr_specificity", "Specificity"), ("thr_precision", "Precision"), ("thr_f1", "F1 score")]
+fig, ax = plt.subplots(figsize=(13, 5.2))
+w = 0.2
+for k, (a, m) in enumerate(MODELS.items()):
+    g = fm[fm.algo == a]
+    ax.bar(np.arange(len(metrics)) + (k - 1.5) * w, [g[c].mean() for c, _ in metrics],
+           yerr=[g[c].std() for c, _ in metrics], width=w, color=m["color"], label=m["name"],
+           capsize=3, error_kw=dict(ecolor=INK2, lw=1), edgecolor="white", linewidth=0.8)
+ax.set_xticks(range(len(metrics)), [l for _, l in metrics])
+ax.set_ylabel("Test score (mean ± SD, 15 folds)")
+ax.set_ylim(0, 1)
+ax.grid(axis="x", visible=False)
+ax.legend(ncol=4, loc="upper center", bbox_to_anchor=(0.5, 1.12))
+save(fig, "09_model_metrics")
+
+# 10 / 11 ROC and PR curves per outer fold ---------------------------------------------
+grid_x = np.linspace(0, 1, 201)
+for kind in ("roc", "pr"):
+    fig, axes = plt.subplots(2, 2, figsize=(11, 10), sharex=True, sharey=True)
+    for ax, letter, (a, m) in zip(axes.flat, "abcd", MODELS.items()):
+        curves = []
+        for _, g in pred[pred.algo == a].groupby(["repeat", "fold"]):
+            if kind == "roc":
+                fpr, tpr, _ = roc_curve(g.y, g.p)
+                ax.plot(fpr, tpr, color=m["color"], lw=0.8, alpha=0.3)
+                curves.append(np.interp(grid_x, fpr, tpr))
+            else:
+                prec, rec, _ = precision_recall_curve(g.y, g.p)
+                ax.plot(rec, prec, color=m["color"], lw=0.8, alpha=0.3)
+                curves.append(np.interp(grid_x, rec[::-1], prec[::-1]))
+        g = fm[fm.algo == a]
+        if kind == "roc":
+            ax.plot(grid_x, np.mean(curves, axis=0), color=m["color"], lw=3,
+                    label=f"mean of 15 folds\nAUC {g.auc.mean():.3f} ± {g.auc.std():.3f}")
+            ax.plot([0, 1], [0, 1], color=MUTED, lw=1.2, ls="--", label="chance")
+            ax.legend(loc="lower right")
+        else:
+            ax.plot(grid_x, np.mean(curves, axis=0), color=m["color"], lw=3,
+                    label=f"mean of 15 folds\nAP {g.pr_auc.mean():.3f} ± {g.pr_auc.std():.3f}")
+            ax.axhline(y.mean(), color=MUTED, lw=1.2, ls="--", label="no skill (7.4%)")
+            ax.legend(loc="upper right")
+        panel(ax, letter, m["name"])
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1)
+    for ax in axes[1]:
+        ax.set_xlabel("False positive rate" if kind == "roc" else "Recall (sensitivity)")
+    for ax in axes[:, 0]:
+        ax.set_ylabel("True positive rate" if kind == "roc" else "Precision")
+    fig.tight_layout(h_pad=2.5, w_pad=2)
+    save(fig, "10_roc_curves" if kind == "roc" else "11_pr_curves")
+
+# 12 confusion matrices (Youden threshold from the training folds, % of the true class) ---------
+fig, axes = plt.subplots(2, 2, figsize=(10, 9))
+for ax, letter, (a, m) in zip(axes.flat, "abcd", MODELS.items()):
+    g = fm[fm.algo == a][["thr_tn", "thr_fp", "thr_fn", "thr_tp"]].sum()
+    pct = np.array([[g.thr_tn, g.thr_fp], [g.thr_fn, g.thr_tp]])
+    pct = pct / pct.sum(axis=1, keepdims=True) * 100
+    ax.imshow(pct, cmap=BLUES, vmin=0, vmax=100)
+    for (i, j), v in np.ndenumerate(pct):
+        ax.text(j, i, f"{v:.1f}%", ha="center", va="center", fontsize=17, fontweight="bold",
+                color="white" if v > 55 else INK)
+    ax.set_xticks([0, 1], ["No CHD/MI", "CHD/MI"])
+    ax.set_yticks([0, 1], ["No CHD/MI", "CHD/MI"])
+    ax.set_xlabel("Predicted")
+    ax.set_ylabel("True")
+    ax.grid(False)
     for s in ax.spines.values():
         s.set_visible(False)
-fig.subplots_adjust(wspace=0.05)
-save(fig, "15_knn_neighbourhoods")
+    panel(ax, letter, m["name"])
+fig.tight_layout(h_pad=3, w_pad=3)
+save(fig, "12_confusion_matrices")
+
+# 13 calibration (each person once: test folds of the first repeat) ----------------------------
+fig, ax = plt.subplots(figsize=(7.5, 6.5))
+ax.plot([0, 0.45], [0, 0.45], color=MUTED, lw=1.2, ls="--", label="perfect calibration")
+for a, m in MODELS.items():
+    d = pred[(pred.algo == a) & (pred.repeat == 0)].copy()
+    d["bin"] = pd.qcut(d.p.rank(method="first"), 10, labels=False)
+    c = d.groupby("bin").agg(p=("p", "mean"), y=("y", "mean"))
+    ax.plot(c.p, c.y, marker="o", color=m["color"], lw=2.5, ms=7, markeredgecolor="white", label=m["name"])
+ax.set_xlim(0, 0.45)
+ax.set_ylim(0, 0.45)
+ax.set_xlabel("Predicted risk (mean per decile)")
+ax.set_ylabel("Observed share with CHD/MI")
+ax.legend(loc="upper left")
+save(fig, "13_calibration")
+
+
+# 14 / 15 paired bars: M2 vs. M3, and M3 vs. L1-selected pool ------------------------------------
+def paired_bars(name, pairs, deltas, labels, fmt):
+    fig, ax = plt.subplots(figsize=(11, 5))
+    w = 0.36
+    for k, (a, m) in enumerate(MODELS.items()):
+        for j, sub in enumerate(pairs[a]):
+            ax.bar(k + (j - 0.5) * w, sub.mean(), yerr=sub.std(), width=w, capsize=4, color=m["color"],
+                   alpha=0.4 if j == 0 else 1, edgecolor="white", error_kw=dict(ecolor=INK2, lw=1))
+        d = deltas.loc[a]
+        ax.text(k, 0.45, f"Δ {fmt.format(d.delta_auc)}\n({fmt.format(d.lo)}\nto {fmt.format(d.hi)})".replace("-", "−"),
+                ha="center", va="center", fontsize=12, color="white", fontweight="bold",
+                bbox=dict(facecolor=m["color"], edgecolor="none", pad=4))
+    ax.set_xticks(range(len(MODELS)), [m["name"] for m in MODELS.values()])
+    ax.set_ylabel("ROC-AUC (mean ± SD, 15 folds)")
+    ax.set_ylim(0, 1.0)
+    ax.grid(axis="x", visible=False)
+    ax.legend(handles=[matplotlib.patches.Patch(color="#8a8984", alpha=0.4, label=labels[0]),
+                       matplotlib.patches.Patch(color="#4a4a48", label=labels[1])],
+              loc="upper center", bbox_to_anchor=(0.5, 1.13), ncol=2)
+    save(fig, name)
+
+
+gain = pd.read_csv(TAB / "main_marker_gain.csv").set_index("algo")
+paired_bars("14_marker_gain",
+            {a: [folds_tab[(folds_tab.algo == a) & (folds_tab.fs == fs)].auc for fs in ("M2", "M3")] for a in MODELS},
+            gain, ["M2: risk factors", "M3: risk factors + NLR + hs-CRP"], "{:+.4f}")
+l1f = pd.read_csv(CVDIR / "fold_metrics_l1_selection.csv")
+l1c = pd.read_csv(TAB / "l1sel_comparisons.csv").query("comparison == 'S3sel vs M3'").set_index("algo")
+paired_bars("15_l1_feature_selection",
+            {a: [fm[fm.algo == a].auc, l1f[(l1f.algo == a) & (l1f.fs == "S3sel")].auc] for a in MODELS},
+            l1c, ["13 literature variables (M3)", "L1-selected from 39 variables"], "{:+.3f}")
+
+# 16 SHAP beeswarm per model -----------------------------------------------------------------
+import shap  # noqa: E402
+
+print("   SHAP (permutation explainer, 300 people per model) ...")
+cats = {c: sorted(df[c].dropna().unique()) for c in ("race_eth", "smoking")}
+Xnum = df[feats].copy()
+for c, levels in cats.items():
+    Xnum[c] = Xnum[c].map({v: i for i, v in enumerate(levels)})
+Xnum = Xnum.astype(float)
+Xfill = Xnum.fillna(Xnum.median())
+
+
+def to_frame(A):
+    d = pd.DataFrame(A, columns=feats)
+    for c, levels in cats.items():
+        d[c] = np.array(levels, dtype=object)[np.clip(np.round(d[c]).astype(int), 0, len(levels) - 1)]
+    return d
+
+
+rng = np.random.default_rng(cfg.RANDOM_SEED)
+expl = Xfill.iloc[rng.choice(len(df), 300, replace=False)]
+bg = shap.sample(Xfill, 100, random_state=cfg.RANDOM_SEED)
+shap_cmap = matplotlib.colors.LinearSegmentedColormap.from_list("bp", ["#2a78d6", "#a07fd6", "#d03b3b"])
+fig, axes = plt.subplots(2, 2, figsize=(14, 11))
+order = None
+for ax, letter, (a, m) in zip(axes.flat, "abcd", MODELS.items()):
+    pipe, _ = make_pipeline(feats, a)
+    best = fm[fm.algo == a].best_params.mode().iloc[0]
+    pipe.set_params(**{"clf__" + k: v for k, v in json.loads(best).items()})
+    pipe.fit(df[feats], y)
+    vals = shap.PermutationExplainer(lambda A, p=pipe: p.predict_proba(to_frame(A))[:, 1], bg)(expl.to_numpy()).values
+    if order is None:
+        order = np.argsort(np.abs(vals).mean(axis=0))      # order from logistic regression, same in every panel
+    for row, j in enumerate(order):
+        v = vals[:, j]
+        fv = expl.iloc[:, j].to_numpy()
+        lo, hi = np.percentile(fv, [5, 95])
+        fv = np.clip((fv - lo) / (hi - lo + 1e-9), 0, 1)
+        counts, edges = np.histogram(v, bins=40)
+        b = np.clip(np.digitize(v, edges) - 1, 0, 39)
+        jit = np.zeros(len(v))
+        for k in range(40):
+            sel = np.where(b == k)[0]
+            jit[sel] = (np.arange(len(sel)) - (len(sel) - 1) / 2) * 0.4 / max(counts.max(), 1)
+        ax.scatter(v, row + jit, c=fv, cmap=shap_cmap, vmin=0, vmax=1, s=10, linewidths=0, alpha=0.9)
+    ax.axvline(0, color=MUTED, lw=1)
+    ax.set_yticks(range(len(order)), [NICE[feats[j]] for j in order])
+    for t in ax.get_yticklabels():
+        if t.get_text() in ("log NLR", "log hs-CRP"):
+            t.set_fontweight("bold"); t.set_color(INK)
+    ax.set_xlabel("SHAP value (change in predicted risk)")
+    ax.grid(axis="y", visible=False)
+    panel(ax, letter, m["name"])
+cb = fig.colorbar(matplotlib.cm.ScalarMappable(cmap=shap_cmap), ax=axes, fraction=0.02, pad=0.02, ticks=[0, 1])
+cb.ax.set_yticklabels(["low", "high"])
+cb.set_label("Feature value")
+cb.outline.set_visible(False)
+fig.subplots_adjust(hspace=0.3, wspace=0.45)
+save(fig, "16_shap_summary")
+
+# 17 k-NN map ------------------------------------------------------------------------------
+Z = Pipeline(make_preprocessor(feats, drop_first=False)).fit_transform(df[feats], y).to_numpy(float)
+emb = TSNE(2, metric="manhattan", perplexity=50, init="pca", random_state=cfg.RANDOM_SEED).fit_transform(Z)
+risk = pred[(pred.algo == "kNN") & (pred.repeat == 0)].set_index("row").p.sort_index().to_numpy()
+smoke = np.array([str(v) for v in df.smoking.tolist()])
+fig, axes = plt.subplots(1, 2, figsize=(14, 6.2))
+o = np.argsort(risk)
+sc = axes[0].scatter(emb[o, 0], emb[o, 1], c=risk[o], cmap=BLUES, vmin=0, vmax=np.quantile(risk, 0.99), s=7,
+                     linewidths=0)
+cb = fig.colorbar(sc, ax=axes[0], fraction=0.04, pad=0.02)
+cb.set_label("Predicted risk (k-NN)")
+cb.outline.set_visible(False)
+panel(axes[0], "a", "Predicted risk")
+axes[1].scatter(emb[y == 0, 0], emb[y == 0, 1], s=6, color=CONTROL, linewidths=0, alpha=0.7, label="No CHD/MI")
+axes[1].scatter(emb[y == 1, 0], emb[y == 1, 1], s=16, color=CASE, linewidths=0, label="CHD/MI")
+for g in ("never", "former", "current"):
+    cx, cy = np.median(emb[smoke == g], axis=0)
+    axes[1].text(cx, cy, f"{g} smokers", ha="center", va="center", fontsize=13, fontweight="bold",
+                 bbox=dict(facecolor="white", edgecolor="none", alpha=0.8, pad=2))
+axes[1].legend(loc="lower left", markerscale=2.5)
+panel(axes[1], "b", "Observed CHD/MI")
+for ax in axes:
+    ax.set_xticks([]); ax.set_yticks([])
+    ax.set_xlabel("t-SNE 1"); ax.set_ylabel("t-SNE 2")
+    ax.grid(False)
+fig.tight_layout(w_pad=3)
+save(fig, "17_knn_map")
 print("Written to", OUT.relative_to(ROOT))

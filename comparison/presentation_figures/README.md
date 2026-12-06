@@ -1,29 +1,37 @@
 # Presentation figures
 
-Clean versions for the slides: one message per figure, large text, no subtitles or footnotes.
-Models: the best four by mean ROC-AUC on M3 (logistic regression, elastic net, k-NN, SVM).
-PNG for the slides, PDF for Overleaf. Re-create with `python comparison/presentation_figures.py`.
-The detailed figures with all numbers are in `comparison/figures/`.
+Figures for the slides and the report, for the best four models (logistic regression, elastic net,
+k-NN, SVM). No titles or footnotes inside the figures (they go on the slide or in the caption);
+multi-panel figures are labelled (a)–(d). PNG for slides, PDF for Overleaf.
+Re-create with `python comparison/presentation_figures.py`.
 
-| Figure | Message |
-|---|---|
-| **Data and preprocessing** | |
-| `01_cohort` | 5,538 adults analysed, 412 (7.4%) with CHD/MI |
-| `02_data_cleaning` | invalid values (text, “refused”, out of range) set to missing using the codebook |
-| `03_missing_values` | only income has many missing values → median + missing indicator |
-| `04_log_transformation` | NLR and hs-CRP are strongly skewed; the log makes them symmetric |
-| `05_markers_by_outcome` | NLR is higher in people with CHD/MI, hs-CRP barely differs |
-| `06_class_imbalance` | reweighting/resampling doesn’t help the AUC but triples the Brier score |
-| `07_single_split_vs_nested_cv` | one 80/20 split gives 0.80–0.92 by chance → repeated nested CV |
-| **Results** | |
-| `08_odds_ratios` | NLR stays associated after adjustment (OR 1.20), hs-CRP doesn’t (0.96) |
-| `09_discrimination_by_feature_set` | discrimination comes from the risk factors, not the markers |
-| `10_model_performance` | all four models discriminate equally well (AUC 0.863–0.867) |
-| `11_marker_gain` | adding the markers doesn’t improve discrimination |
-| `12_calibration` | LR, elastic net and SVM are well calibrated; k-NN underestimates the highest risks |
-| `13_variable_importance` | age, cholesterol and hypertension matter most; hs-CRP ranks last |
-| `14_l1_feature_selection` | a data-driven 39-variable selection doesn’t beat our 13 variables |
-| `15_knn_neighbourhoods` | k-NN map: high predicted risk sits where the cases are; the islands are the smoking groups |
+Colours: one fixed colour per model (blue, aqua, violet, magenta; checked for colour-blind
+separation), red vs. blue for CHD/MI vs. no CHD/MI, and a blue ramp for single-series data.
 
-Calibration curves and the k-NN map use out-of-fold predictions (5-fold CV) with the setting the
-nested CV chose most often. All other numbers come from the repeated nested CV in `newagy/`.
+| Figure | Type | Message |
+|---|---|---|
+| **Data and preprocessing** | | |
+| `01_cohort` | stacked bars | 11,933 → 5,538 participants, prevalence stays ~7.4% |
+| `02_correlation_heatmap` | Spearman correlation matrix | NLR correlates with CHD/MI (0.12), hs-CRP doesn’t (0.02) but strongly with BMI (0.50) |
+| `03_missing_values` | horizontal bars | only income has many missing values (12.7%) → median + missing indicator |
+| `04_marker_distributions` | histograms + density | both markers are skewed; after the log they are symmetric and NLR is shifted in cases |
+| `05_class_imbalance` | bars ± SD | rebalancing doesn’t change the AUC but triples the Brier score → no resampling |
+| `06_single_split_variability` | histogram + density | one 80/20 split gives 0.80–0.92 by chance → repeated nested CV |
+| **Results** | | |
+| `07_odds_ratios` | forest plot | NLR OR 1.20 in every analysis; hs-CRP ≈ 1 after adjustment |
+| `08_discrimination_by_feature_set` | bars ± SD | discrimination comes from age, sex and the risk factors, not the markers |
+| `09_model_metrics` | grouped bars ± SD | the four models perform the same on every metric |
+| `10_roc_curves` | ROC per outer fold + mean | AUC 0.863–0.867, stable across the 15 folds |
+| `11_pr_curves` | PR per outer fold + mean | average precision ~0.34 vs. 0.074 by chance |
+| `12_confusion_matrices` | confusion matrix (% of true class) | at the Youden threshold ~83% of cases and ~75% of non-cases are found |
+| `13_calibration` | calibration curve | LR, elastic net, SVM well calibrated; k-NN underestimates the highest risks |
+| `14_marker_gain` | paired bars ± SD, Δ with 95% CI | adding NLR + hs-CRP doesn’t improve the AUC in any model |
+| `15_l1_feature_selection` | paired bars ± SD, Δ with 95% CI | an L1 selection from 39 variables doesn’t beat our 13 |
+| `16_shap_summary` | SHAP beeswarm per model | age, cholesterol, smoking, hypertension drive predictions; hs-CRP contributes least |
+| `17_knn_map` | t-SNE map | k-NN risk follows the cases; neighbourhoods are split by smoking status |
+
+Notes:
+- Bars and error bars are the mean ± SD over the 15 outer test folds of the repeated nested CV; Δ intervals are the corrected 95% CIs from `newagy`.
+- ROC, PR and calibration curves use the test-fold predictions of the same nested CV (recomputed here, AUCs identical to the pipeline).
+- Confusion matrices: threshold chosen on the training folds (Youden), summed over the 15 test folds.
+- SHAP: permutation explainer, 300 random participants, each model refitted on all data with its most frequently tuned setting. For race/ethnicity and smoking the colour has no order.

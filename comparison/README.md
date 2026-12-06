@@ -145,15 +145,11 @@ Petya's L1 selection, applied to every algorithm with the same 15 outer folds.
 
 ![Selection frequency](figures/best_four_models/8_l1_selection_frequency.png)
 
-## 8. k-NN: what the model sees
+## 8. Presentation figures
 
-![k-NN neighbourhoods](figures/knn/knn_neighbourhoods.png)
-
-[`knn_neighbourhoods.py`](knn_neighbourhoods.py) draws the space k-NN measures distances in (M3, the setting chosen most often in the nested CV: k = 400, Manhattan distance, distance weights) as a t-SNE map, with out-of-fold risks.
-- **The risk follows the cases.** High predicted risk (A) sits where the observed cases are (B).
-- **The islands are the smoking groups.** A one-hot category adds 2 units to the Manhattan distance, more than one SD of any continuous variable (1 unit), so k-NN mostly compares people within the same smoking group.
-- **The risks are squeezed towards the average (C).** The top decile predicts 20% but observes 33%. This is the calibration slope > 1 from section 3: averaging over 400 neighbours pulls every risk towards 7.4%.
-- k-NN doesn't form clusters itself. The map is only a picture: t-SNE keeps local neighbourhoods, but distances between islands and their sizes mean nothing.
+Figures for the slides and the report (best four models, data, preprocessing, ROC/PR curves,
+confusion matrices, calibration, SHAP, k-NN map) are in
+[`presentation_figures/`](presentation_figures/), made by [`presentation_figures.py`](presentation_figures.py).
 
 ## Read with care
 
