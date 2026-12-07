@@ -1,5 +1,5 @@
 """
-Presentation / report figures for the best four models (logistic regression, elastic net, k-NN, SVM).
+Presentation / report figures for the four models of the report (logistic regression, random forest, k-NN, SVM).
 
 Style follows a classic ML report: correlation heatmap, grouped bar charts with error bars,
 ROC and precision-recall curves per outer fold, confusion matrices, calibration curves, SHAP
@@ -39,14 +39,14 @@ from models import fit_tuned  # noqa: E402
 from pipeline_factory import make_pipeline, make_preprocessor  # noqa: E402
 
 TAB, CVDIR = ROOT / "newagy" / "results" / "tables", ROOT / "newagy" / "results" / "cv"
-CACHE = ROOT / "newagy" / "data" / "test_predictions_best_four.parquet"
+CACHE = ROOT / "newagy" / "data" / "test_predictions_report_models.parquet"
 OUT = Path(__file__).resolve().parent / "presentation_figures"
 OUT.mkdir(parents=True, exist_ok=True)
 
 # ---- palette (validated: lightness, chroma, colour-blind separation; no orange) -------------
 MODELS = {
     "LR": {"name": "Logistic regression", "color": "#2a78d6"},
-    "EN": {"name": "Elastic net", "color": "#1baf7a"},
+    "RF": {"name": "Random forest", "color": "#1baf7a"},
     "kNN": {"name": "k-NN", "color": "#6250d6"},
     "SVM": {"name": "SVM", "color": "#e87ba4"},
 }
@@ -98,16 +98,17 @@ def nested_task(rep, fold, tr, te, algo, class_weight):
                          "p": est.predict_proba(df[feats].iloc[te])[:, 1]})
 
 
-if CACHE.exists():
-    pred = pd.read_parquet(CACHE)
-else:
-    print("Nested CV for the test-fold predictions (once) ...")
+pred = pd.read_parquet(CACHE) if CACHE.exists() else pd.DataFrame(columns=["repeat", "fold", "algo", "row", "p"])
+missing = [a for a in MODELS if a not in set(pred.algo)]
+if missing:                                    # run the nested CV only for models not cached yet
+    print("Nested CV for the test-fold predictions of", missing, "...")
     imbalance = json.load(open(cfg.DECISIONS_DIR / "imbalance.json"))["decision"]
     cw = "balanced" if imbalance == "class_weight" else None
-    out = Parallel(n_jobs=cfg.N_JOBS)(delayed(nested_task)(r, f, tr, te, a, cw) for a in MODELS
+    out = Parallel(n_jobs=cfg.N_JOBS)(delayed(nested_task)(r, f, tr, te, a, cw) for a in missing
                                       for r, f, tr, te in outer_folds(pd.Series(y), cfg.N_OUTER_REPEATS))
-    pred = pd.concat(out, ignore_index=True)
+    pred = pd.concat([pred] + out, ignore_index=True)
     pred.to_parquet(CACHE)
+pred = pred[pred.algo.isin(list(MODELS))].astype({"row": int, "p": float, "repeat": int, "fold": int})
 pred["y"] = y[pred.row]
 check = (pred.groupby(["algo", "repeat", "fold"])[["y", "p"]].apply(lambda g: roc_auc_score(g.y, g.p))
          .rename("auc_here").reset_index().merge(fm[["algo", "repeat", "fold", "auc"]]))
@@ -435,14 +436,25 @@ rng = np.random.default_rng(cfg.RANDOM_SEED)
 expl = Xfill.iloc[rng.choice(len(df), 300, replace=False)]
 bg = shap.sample(Xfill, 100, random_state=cfg.RANDOM_SEED)
 shap_cmap = matplotlib.colors.LinearSegmentedColormap.from_list("bp", ["#2a78d6", "#a07fd6", "#d03b3b"])
-fig, axes = plt.subplots(2, 2, figsize=(14, 11))
-order = None
-for ax, letter, (a, m) in zip(axes.flat, "abcd", MODELS.items()):
+def shap_values(a):
+    warnings.filterwarnings("ignore")
     pipe, _ = make_pipeline(feats, a)
     best = fm[fm.algo == a].best_params.mode().iloc[0]
     pipe.set_params(**{"clf__" + k: v for k, v in json.loads(best).items()})
     pipe.fit(df[feats], y)
-    vals = shap.PermutationExplainer(lambda A, p=pipe: p.predict_proba(to_frame(A))[:, 1], bg)(expl.to_numpy()).values
+    return shap.PermutationExplainer(lambda A: pipe.predict_proba(to_frame(A))[:, 1], bg)(expl.to_numpy()).values
+
+
+SHAP_CACHE = ROOT / "newagy" / "data" / "shap_values_report_models.npz"
+cached = dict(np.load(SHAP_CACHE)) if SHAP_CACHE.exists() else {}
+todo = [a for a in MODELS if a not in cached]
+if todo:                                       # one process per model, cached (participant-level, not pushed)
+    cached.update(zip(todo, Parallel(n_jobs=len(todo))(delayed(shap_values)(a) for a in todo)))
+    np.savez(SHAP_CACHE, **cached)
+fig, axes = plt.subplots(2, 2, figsize=(14, 11))
+order = None
+for ax, letter, (a, m) in zip(axes.flat, "abcd", MODELS.items()):
+    vals = cached[a]
     if order is None:
         order = np.argsort(np.abs(vals).mean(axis=0))      # order from logistic regression, same in every panel
     for row, j in enumerate(order):
@@ -463,13 +475,15 @@ for ax, letter, (a, m) in zip(axes.flat, "abcd", MODELS.items()):
         if t.get_text() in ("log NLR", "log hs-CRP"):
             t.set_fontweight("bold"); t.set_color(INK)
     ax.set_xlabel("SHAP value (change in predicted risk)")
+    ax.xaxis.set_major_locator(matplotlib.ticker.MaxNLocator(5))
     ax.grid(axis="y", visible=False)
     panel(ax, letter, m["name"])
-cb = fig.colorbar(matplotlib.cm.ScalarMappable(cmap=shap_cmap), ax=axes, fraction=0.02, pad=0.02, ticks=[0, 1])
+fig.subplots_adjust(hspace=0.3, wspace=0.45, right=0.88)
+cax = fig.add_axes([0.915, 0.3, 0.012, 0.4])
+cb = fig.colorbar(matplotlib.cm.ScalarMappable(cmap=shap_cmap), cax=cax, ticks=[0, 1])
 cb.ax.set_yticklabels(["low", "high"])
 cb.set_label("Feature value")
 cb.outline.set_visible(False)
-fig.subplots_adjust(hspace=0.3, wspace=0.45)
 save(fig, "16_shap_summary")
 
 # 17 k-NN map ------------------------------------------------------------------------------

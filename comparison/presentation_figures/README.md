@@ -1,7 +1,7 @@
 # Presentation figures
 
-Figures for the slides and the report, for the best four models (logistic regression, elastic net,
-k-NN, SVM). No titles or footnotes inside the figures (they go on the slide or in the caption);
+Figures for the slides and the report, for the four models we report (logistic regression,
+random forest, k-NN, SVM). No titles or footnotes inside the figures (they go on the slide or in the caption);
 multi-panel figures are labelled (a)–(d). PNG for slides, PDF for Overleaf.
 Re-create with `python comparison/presentation_figures.py`.
 
@@ -21,10 +21,10 @@ separation), red vs. blue for CHD/MI vs. no CHD/MI, and a blue ramp for single-s
 | `07_odds_ratios` | forest plot | NLR OR 1.20 in every analysis; hs-CRP ≈ 1 after adjustment |
 | `08_discrimination_by_feature_set` | bars ± SD | discrimination comes from age, sex and the risk factors, not the markers |
 | `09_model_metrics` | grouped bars ± SD | the four models perform the same on every metric |
-| `10_roc_curves` | ROC per outer fold + mean | AUC 0.863–0.867, stable across the 15 folds |
+| `10_roc_curves` | ROC per outer fold + mean | AUC 0.859–0.867, stable across the 15 folds |
 | `11_pr_curves` | PR per outer fold + mean | average precision ~0.34 vs. 0.074 by chance |
 | `12_confusion_matrices` | confusion matrix (% of true class) | at the Youden threshold ~83% of cases and ~75% of non-cases are found |
-| `13_calibration` | calibration curve | LR, elastic net, SVM well calibrated; k-NN underestimates the highest risks |
+| `13_calibration` | calibration curve | LR and SVM well calibrated; random forest and k-NN squeeze risks towards the average (k-NN most) |
 | `14_marker_gain` | paired bars ± SD, Δ with 95% CI | adding NLR + hs-CRP doesn’t improve the AUC in any model |
 | `15_l1_feature_selection` | paired bars ± SD, Δ with 95% CI | an L1 selection from 39 variables doesn’t beat our 13 |
 | `16_shap_summary` | SHAP beeswarm per model | age, cholesterol, smoking, hypertension drive predictions; hs-CRP contributes least |
